@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>打车行程总结</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand" aria-label="打车行程总结">
+        <span class="brand-mark" aria-hidden="true">行</span>
+        <span>打车行程总结</span>
+      </div>
+      <div class="local-badge"><span class="status-dot" aria-hidden="true"></span>仅在本机处理</div>
+    </header>
+
+    <main>
+      <section class="upload-section" aria-labelledby="upload-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">PDF 行程单</p>
+            <h1 id="upload-title">上传文件，生成报销总结</h1>
+          </div>
+          <button class="text-button" id="resetButton" type="button" hidden>重新上传</button>
+        </div>
+
+        <label class="drop-zone" id="dropZone" for="fileInput">
+          <input id="fileInput" type="file" accept="application/pdf,.pdf" multiple />
+          <span class="upload-icon" aria-hidden="true">↑</span>
+          <strong>选择或拖入打车行程单</strong>
+          <span>PDF · 可一次上传多份</span>
+          <span class="primary-button">选择 PDF</span>
+        </label>
+
+        <div class="file-list" id="fileList" aria-live="polite"></div>
+        <div class="progress" id="progress" hidden>
+          <div class="progress-bar"><span id="progressFill"></span></div>
+          <span id="progressText">正在读取 PDF…</span>
+        </div>
+      </section>
+
+      <section class="result-section" id="resultSection" hidden aria-labelledby="result-title">
+        <div class="result-header">
+          <div>
+            <p class="eyebrow">生成结果</p>
+            <h2 id="result-title">行程总结</h2>
+          </div>
+          <button class="primary-button button-with-icon" id="copyButton" type="button">
+            <span class="copy-icon" aria-hidden="true"></span><span id="copyLabel">复制文案</span>
+          </button>
+        </div>
+
+        <div class="summary-wrap">
+          <textarea id="summaryText" rows="3" aria-label="总结文案"></textarea>
+        </div>
+
+        <div class="metrics" aria-label="识别统计">
+          <div class="metric">
+            <span>打车次数</span>
+            <strong><span id="tripCount">0</span><small>次</small></strong>
+          </div>
+          <div class="metric metric-dates">
+            <span>行程日期</span>
+            <strong id="dateOverview">—</strong>
+          </div>
+          <label class="metric total-metric" for="totalInput">
+            <span>最终总费用</span>
+            <span class="currency-input"><b>¥</b><input id="totalInput" type="number" min="0" step="0.01" inputmode="decimal" /></span>
+          </label>
+        </div>
+
+        <div class="notice" id="notice" hidden role="status"></div>
+
+        <div class="table-heading">
+          <div>
+            <h3>行程明细</h3>
+            <p>电子发票未填写日期时需手动补充；多次行程的发票金额无法拆分到单次。</p>
+          </div>
+          <button class="secondary-button" id="addTripButton" type="button"><span aria-hidden="true">＋</span>添加行程</button>
+        </div>
+
+        <div class="trip-table" role="table" aria-label="行程明细">
+          <div class="trip-table-head" role="row">
+            <span role="columnheader">序号</span>
+            <span role="columnheader">来源</span>
+            <span role="columnheader">日期</span>
+            <span role="columnheader">单次费用（元）</span>
+            <span role="columnheader">操作</span>
+          </div>
+          <div id="tripRows"></div>
+        </div>
+
+        <details class="debug-details">
+          <summary>查看 PDF 识别文本</summary>
+          <pre id="rawText"></pre>
+        </details>
+      </section>
+    </main>
+
+    <footer>本工具不会上传或保存你的行程单</footer>
+
+    <template id="tripRowTemplate">
+      <div class="trip-row" role="row">
+        <span class="row-index" role="cell"></span>
+        <span class="source-cell" role="cell"><span class="source-name"></span></span>
+        <label role="cell"><span class="mobile-label">日期</span><input class="date-input" type="text" inputmode="decimal" placeholder="待补充" aria-label="行程日期" /></label>
+        <label role="cell"><span class="mobile-label">费用</span><span class="row-amount"><b>¥</b><input class="amount-input" type="number" min="0" step="0.01" inputmode="decimal" placeholder="待补充" aria-label="行程费用" /></span></label>
+        <span role="cell"><button class="icon-button delete-button" type="button" aria-label="删除行程" title="删除行程">×</button></span>
+      </div>
+    </template>
+
+    <script type="module" src="./app.mjs"></script>
+  </body>
+</html>
