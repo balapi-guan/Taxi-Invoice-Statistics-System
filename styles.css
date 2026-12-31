@@ -125,6 +125,9 @@ h3 { margin-bottom: 4px; font-size: 17px; letter-spacing: 0; }
 }
 
 .text-button:hover { color: var(--ink); }
+.heading-actions { display: flex; align-items: center; gap: 16px; flex: 0 0 auto; }
+#appendButton { color: var(--accent); font-weight: 700; }
+#appendButton:hover { color: var(--accent-hover); }
 
 .drop-zone {
   min-height: 255px;
@@ -222,6 +225,7 @@ h3 { margin-bottom: 4px; font-size: 17px; letter-spacing: 0; }
 .file-item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-item-status { flex: 0 0 auto; color: var(--green); font-weight: 650; }
 .file-item-status.error { color: var(--accent); }
+.file-item-status.skipped { color: var(--muted); font-weight: 650; }
 
 .progress { margin-top: 18px; }
 .progress-bar { height: 5px; overflow: hidden; border-radius: 3px; background: var(--soft-line); }
@@ -278,6 +282,8 @@ h3 { margin-bottom: 4px; font-size: 17px; letter-spacing: 0; }
   gap: 5px;
 }
 
+.currency-display { display: flex; align-items: baseline; gap: 4px; font-size: 25px; line-height: 1.2; }
+.currency-display b { font-size: 19px; font-weight: 700; }
 .currency-input b { font-size: 19px; }
 .currency-input input {
   width: 100%;
@@ -311,16 +317,19 @@ h3 { margin-bottom: 4px; font-size: 17px; letter-spacing: 0; }
 .trip-table-head,
 .trip-row {
   display: grid;
-  grid-template-columns: 64px minmax(100px, 0.8fr) minmax(110px, 0.9fr) minmax(190px, 1.35fr) 64px;
+  grid-template-columns: 64px minmax(120px, 0.9fr) minmax(120px, 0.9fr) minmax(160px, 1.2fr);
   align-items: center;
   min-height: 52px;
   border-bottom: 1px solid var(--soft-line);
 }
 
 .trip-table-head { min-height: 43px; color: var(--muted); font-size: 12px; font-weight: 650; }
-.trip-table-head span:last-child { text-align: center; }
 .trip-row { min-height: 58px; }
-.trip-row > span:last-child { text-align: center; }
+.date-cell,
+.amount-cell { font-variant-numeric: tabular-nums; }
+.date-cell.pending,
+.amount-cell.pending { color: var(--muted); }
+.empty-trips { margin: 18px 0; color: var(--muted); font-size: 14px; }
 .row-index { color: var(--muted); font-variant-numeric: tabular-nums; }
 .source-cell {
   min-width: 0;
@@ -408,7 +417,7 @@ footer { padding: 0 20px 30px; color: #8a9096; text-align: center; font-size: 12
   .trip-table-head { display: none; }
   .trip-table { border-top-color: var(--soft-line); }
   .trip-row {
-    grid-template-columns: 28px 68px minmax(0, 0.9fr) minmax(0, 1.25fr) 34px;
+    grid-template-columns: 28px 68px minmax(0, 0.9fr) minmax(0, 1.15fr);
     min-height: 72px;
   }
   .source-cell { padding-right: 6px; font-size: 11px; }

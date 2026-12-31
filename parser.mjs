@@ -38,6 +38,16 @@ export function normalizeDateInput(value) {
 
 export function parseTripMetadataFromFilename(filename = "") {
   const normalized = normalizeText(filename);
+  const didiId = normalized.match(/滴滴(?:出行)?(?:电子发票|行程报销单|行程单)_(\d{5,})/i);
+  if (didiId) {
+    return {
+      total: null,
+      count: null,
+      orderKey: `didi:${didiId[1]}`,
+      provider: "滴滴",
+      kind: /发票/.test(normalized) ? "invoice" : "itinerary",
+    };
+  }
   const bracketed = normalized.match(/【([^】]+)】/)?.[1] ?? "";
   const provider = (bracketed || normalized)
     .split(/-\d+(?:\.\d+)?\s*元/)[0]
@@ -98,12 +108,21 @@ export function mergeDocumentResults(records) {
   };
 
   for (const groupRecords of groups.values()) {
+    const isDidi = groupRecords.some((record) => String(record.metadata.orderKey).startsWith("didi:"));
     const detailCandidates = groupRecords
       .filter((record) => record.metadata.kind === "itinerary")
       .sort((a, b) => b.result.trips.length - a.result.trips.length);
     const fallbackCandidates = [...groupRecords].sort((a, b) => b.result.trips.length - a.result.trips.length);
     const detailRecord = detailCandidates[0] ?? fallbackCandidates[0];
     const invoiceRecord = groupRecords.find((record) => record.metadata.kind === "invoice");
+    if (isDidi && !detailCandidates.length) {
+      merged.warnings.push("滴滴电子发票已识别，请继续上传同一编号的行程报销单，才能提取每次日期和费用。");
+      groupRecords.forEach((record) => { merged.statuses[record.index] = "待上传行程单"; });
+      groupRecords.forEach((record) => {
+        merged.rawSections.push(`===== ${record.name} =====\n${record.result.rawText || "未提取到文本"}`);
+      });
+      continue;
+    }
     const metadataRecord = detailRecord ?? invoiceRecord ?? groupRecords[0];
 
     const expectedCount = detailRecord?.metadata.count
@@ -122,7 +141,7 @@ export function mergeDocumentResults(records) {
     ];
     const groupTotal = groupTotalCandidates.find(isKnownNumber) ?? null;
     const provider = metadataRecord?.metadata.provider || metadataRecord?.name || "手动添加";
-    const groupTrips = (detailRecord?.result.trips ?? []).map((trip) => ({ ...trip, source: provider }));
+    const groupTrips = (detailRecord?.result.trips ?? []).map((trip) => ({ ...trip, source: trip.source || provider }));
 
     for (let tripIndex = groupTrips.length; tripIndex < expectedCount; tripIndex += 1) {
       groupTrips.push({ date: "", amount: null, source: provider });
@@ -286,6 +305,89 @@ function isMetadataDate(line, dates) {
   return !/上车|出发|乘车|用车/.test(line);
 }
 
+const DIDI_BOARDING_RE = /(?<!\d)(?<month>\d{1,2})-(?<day>\d{1,2})\s+\d{1,2}:\d{2}/;
+const DIDI_VEHICLES = ["特惠快车", "豪华车", "出租车", "优享", "专车", "快车", "拼车", "轻享"];
+
+function isDidiItineraryText(text) {
+  return /上车时间|滴滴出行\s*[-·]?\s*行程单|共\s*\d+\s*笔\s*行程/.test(text);
+}
+
+function isDidiInvoiceText(text) {
+  return /滴滴/.test(text) && /电子发票|发票号码|旅客运输服务/.test(text) && !/上车时间/.test(text);
+}
+
+function didiFare(text) {
+  const fares = [...text.matchAll(/(?<!\d)(\d{1,6}\.\d{2})(?!\d)/g)].map((match) => Number(match[1]));
+  return fares.length ? fares.at(-1) : null;
+}
+
+function didiVehicle(text) {
+  return DIDI_VEHICLES.find((name) => text.includes(name)) || "";
+}
+
+function didiYear(text, month) {
+  const range = text.match(/行程起止日期[:：]?\s*(20\d{2})-(\d{1,2})-\d{1,2}\s*至\s*(20\d{2})-(\d{1,2})-\d{1,2}/);
+  if (range) {
+    const startYear = Number(range[1]);
+    const endYear = Number(range[3]);
+    if (startYear === endYear) return startYear;
+    return Number(month) < Number(range[2]) ? endYear : startYear;
+  }
+  const single = text.match(/(?:申请日期|开票日期)[:：]?\s*(20\d{2})/);
+  return single ? Number(single[1]) : null;
+}
+
+function detectDidiTrips(flatLines, allText) {
+  const trips = [];
+  for (let i = 0; i < flatLines.length; i += 1) {
+    const line = flatLines[i].text;
+    if (META_DATE_RE.test(line) || /至/.test(line)) continue;
+    const match = line.match(DIDI_BOARDING_RE);
+    if (!match) continue;
+    const date = formatDate(match.groups.month, match.groups.day);
+    if (!date) continue;
+    let amount = didiFare(line);
+    let vehicle = didiVehicle(line);
+    for (let offset = 1; offset <= 4 && (amount === null || !vehicle); offset += 1) {
+      const next = flatLines[i + offset];
+      if (!next || next.pageIndex !== flatLines[i].pageIndex) break;
+      if (DIDI_BOARDING_RE.test(next.text) || META_DATE_RE.test(next.text)) break;
+      if (amount === null) amount = didiFare(next.text);
+      if (!vehicle) vehicle = didiVehicle(next.text);
+    }
+    for (let offset = 1; offset <= 3 && !vehicle; offset += 1) {
+      const previous = flatLines[i - offset];
+      if (!previous || previous.pageIndex !== flatLines[i].pageIndex) break;
+      if (DIDI_BOARDING_RE.test(previous.text)) break;
+      vehicle = didiVehicle(previous.text);
+    }
+    trips.push({
+      date,
+      year: didiYear(allText, match.groups.month),
+      amount,
+      page: flatLines[i].pageIndex + 1,
+      source: vehicle ? `滴滴·${vehicle}` : "滴滴",
+    });
+  }
+  return trips;
+}
+
+function findDidiInvoiceTotal(text) {
+  const lines = text.split("\n").map(normalizeText).filter(Boolean);
+  for (const line of lines) {
+    if (!/价税合计/.test(line)) continue;
+    const amounts = [...line.matchAll(/(\d{1,7}\.\d{2})/g)].map((match) => Number(match[1]));
+    if (amounts.length) return amounts.at(-1);
+  }
+  const upperIndex = text.search(/[壹贰叁肆伍陆柒捌玖拾佰仟万零]+圆/);
+  if (upperIndex >= 0) {
+    const before = text.slice(Math.max(0, upperIndex - 40), upperIndex);
+    const amounts = [...before.matchAll(/(\d{1,7}\.\d{2})/g)];
+    if (amounts.length) return Number(amounts.at(-1)[1]);
+  }
+  return null;
+}
+
 export function detectTripsFromPages(pages) {
   const flatLines = [];
   pages.forEach((pageLines, pageIndex) => {
@@ -296,6 +398,30 @@ export function detectTripsFromPages(pages) {
   });
 
   const allText = flatLines.map((line) => line.text).join("\n");
+  if (isDidiInvoiceText(allText)) {
+    return {
+      trips: [],
+      declaredTotal: findDidiInvoiceTotal(allText),
+      declaredCount: null,
+      warnings: [],
+      rawText: allText,
+    };
+  }
+  if (isDidiItineraryText(allText)) {
+    const didiTrips = detectDidiTrips(flatLines, allText);
+    if (didiTrips.length) {
+      const declaredTotal = findDeclaredTotal(allText);
+      const declaredCount = findDeclaredCount(allText);
+      const warnings = [];
+      if (declaredCount !== null && declaredCount !== didiTrips.length) {
+        warnings.push(`PDF 标注共 ${declaredCount} 次，但识别到 ${didiTrips.length} 行，请核对明细。`);
+      }
+      if (didiTrips.some((trip) => !Number.isFinite(trip.amount))) {
+        warnings.push("部分行程未识别到金额，请补充后再使用总结。");
+      }
+      return { trips: didiTrips, declaredTotal, declaredCount, warnings, rawText: allText };
+    }
+  }
   const trips = [];
 
   for (let i = 0; i < flatLines.length; i += 1) {

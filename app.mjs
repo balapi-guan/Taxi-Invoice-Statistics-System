@@ -6,6 +6,10 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = "./vendor/pdf.worker.min.mjs";
 const elements = {
   fileInput: document.querySelector("#fileInput"),
   dropZone: document.querySelector("#dropZone"),
+  dropTitle: document.querySelector("#dropTitle"),
+  dropHint: document.querySelector("#dropHint"),
+  chooseLabel: document.querySelector("#chooseLabel"),
+  appendButton: document.querySelector("#appendButton"),
   fileList: document.querySelector("#fileList"),
   progress: document.querySelector("#progress"),
   progressFill: document.querySelector("#progressFill"),
@@ -15,21 +19,28 @@ const elements = {
   summaryText: document.querySelector("#summaryText"),
   tripCount: document.querySelector("#tripCount"),
   dateOverview: document.querySelector("#dateOverview"),
-  totalInput: document.querySelector("#totalInput"),
+  totalAmount: document.querySelector("#totalAmount"),
   notice: document.querySelector("#notice"),
   tripRows: document.querySelector("#tripRows"),
   rowTemplate: document.querySelector("#tripRowTemplate"),
-  addTripButton: document.querySelector("#addTripButton"),
   copyButton: document.querySelector("#copyButton"),
   copyLabel: document.querySelector("#copyLabel"),
   rawText: document.querySelector("#rawText"),
 };
 
 let trips = [];
-let warnings = [];
+let documents = [];
+let readErrors = [];
+let declaredTotal = null;
+let reading = false;
+let queuedFiles = [];
 
 function hasAmount(value) {
   return value !== null && value !== "" && Number.isFinite(Number(value));
+}
+
+function fileKey(file) {
+  return `${file.name}|${file.size}|${file.lastModified}`;
 }
 
 function bytesLabel(size) {
@@ -39,7 +50,7 @@ function bytesLabel(size) {
 
 function sourceLabel(filename = "") {
   const bracketed = filename.match(/【([^】]+)】/)?.[1] ?? filename;
-  return bracketed.split(/-\d+(?:\.\d+)?元/)[0].replace(/高德打车电子发票\.pdf$/i, "").trim() || "手动添加";
+  return bracketed.split(/-\d+(?:\.\d+)?元/)[0].replace(/高德打车电子发票\.pdf$/i, "").trim() || "未命名";
 }
 
 function setProgress(current, total, text) {
@@ -48,15 +59,29 @@ function setProgress(current, total, text) {
   elements.progressText.textContent = text;
 }
 
-function createFileItem(file) {
+function updateUploadMode() {
+  const hasFiles = documents.length > 0 || elements.fileList.querySelector(".file-item");
+  elements.dropTitle.textContent = hasFiles ? "继续追加打车行程单" : "选择或拖入打车行程单";
+  elements.dropHint.textContent = hasFiles ? "已选文件会保留，同一订单不会重复计算" : "PDF · 可一次上传多份";
+  elements.chooseLabel.textContent = hasFiles ? "继续追加" : "选择 PDF";
+  elements.appendButton.hidden = !hasFiles;
+  elements.resetButton.hidden = !hasFiles;
+}
+
+function createFileItem(file, statusText = "等待读取") {
+  elements.fileList.querySelector(":scope > .notice")?.remove();
+  if (!documents.some((document) => document.key === fileKey(file))) {
+    elements.fileList.querySelector(`[data-key="${CSS.escape(fileKey(file))}"]`)?.remove();
+  }
   const item = document.createElement("div");
   item.className = "file-item";
+  item.dataset.key = fileKey(file);
   const name = document.createElement("span");
   name.className = "file-item-name";
   name.textContent = `${file.name} · ${bytesLabel(file.size)}`;
   const status = document.createElement("span");
   status.className = "file-item-status";
-  status.textContent = "等待读取";
+  status.textContent = statusText;
   item.append(name, status);
   elements.fileList.append(item);
   return status;
@@ -135,61 +160,36 @@ function updateSummary() {
   elements.tripCount.textContent = String(trips.length);
   elements.dateOverview.textContent = dates.length
     ? `${dates.join("、")}${missingCount ? ` · 另 ${missingCount} 次待补充` : ""}`
-    : `待补充 ${missingCount} 次`;
-  elements.summaryText.value = buildSummary(trips, elements.totalInput.value);
-}
-
-function syncTripsFromRows({ updateTotal = false } = {}) {
-  const rows = [...elements.tripRows.querySelectorAll(".trip-row")];
-  trips = rows.map((row) => {
-    const amountValue = row.querySelector(".amount-input").value;
-    return {
-      date: row.querySelector(".date-input").value,
-      amount: amountValue === "" ? null : Number(amountValue),
-      source: row.dataset.source || "",
-      sharedTotal: row.dataset.sharedTotal ? Number(row.dataset.sharedTotal) : null,
-      sourceTripCount: row.dataset.sourceTripCount ? Number(row.dataset.sourceTripCount) : null,
-    };
-  });
-  if (updateTotal) {
-    const rowsTotal = calculateRowsTotal();
-    if (rowsTotal !== null) elements.totalInput.value = rowsTotal.toFixed(2);
-  }
-  updateSummary();
+    : trips.length
+      ? `待补充 ${missingCount} 次`
+      : "—";
+  const total = declaredTotal ?? calculateRowsTotal();
+  elements.totalAmount.textContent = total === null ? "待核对" : Number(total).toFixed(2);
+  let summary = buildSummary(trips, total ?? 0);
+  if (total === null) summary = summary.replace(/共计0\.00元。$/, "费用待核对。");
+  elements.summaryText.value = summary;
 }
 
 function addTripRow(trip = { date: "", amount: null }) {
   const fragment = elements.rowTemplate.content.cloneNode(true);
   const row = fragment.querySelector(".trip-row");
-  const dateInput = row.querySelector(".date-input");
-  const amountInput = row.querySelector(".amount-input");
+  const dateText = normalizeDateInput(trip.date);
+  const dateCell = row.querySelector(".date-cell");
+  const amountCell = row.querySelector(".amount-cell");
   const sourceName = row.querySelector(".source-name");
-  dateInput.value = trip.date ?? "";
-  amountInput.value = hasAmount(trip.amount) ? Number(trip.amount).toFixed(2) : "";
-  row.dataset.source = trip.source ?? "";
-  if (hasAmount(trip.sharedTotal)) row.dataset.sharedTotal = String(trip.sharedTotal);
-  if (trip.sourceTripCount) row.dataset.sourceTripCount = String(trip.sourceTripCount);
-  sourceName.textContent = sourceLabel(trip.source);
-  sourceName.title = trip.source || "手动添加";
-  if (!hasAmount(trip.amount) && hasAmount(trip.sharedTotal)) {
-    const sharedLabel = `${trip.sourceTripCount}次合计¥${Number(trip.sharedTotal).toFixed(2)}`;
-    amountInput.placeholder = sharedLabel;
-    amountInput.title = `该发票共 ${trip.sourceTripCount} 次行程，合计 ${Number(trip.sharedTotal).toFixed(2)} 元，无法从发票拆分单次费用`;
+  dateCell.textContent = dateText || "待补充";
+  dateCell.classList.toggle("pending", !dateText);
+  if (hasAmount(trip.amount)) {
+    amountCell.textContent = `¥${Number(trip.amount).toFixed(2)}`;
+  } else if (hasAmount(trip.sharedTotal)) {
+    amountCell.textContent = `${trip.sourceTripCount}次合计 ¥${Number(trip.sharedTotal).toFixed(2)}`;
+    amountCell.title = `该发票共 ${trip.sourceTripCount} 次行程，合计 ${Number(trip.sharedTotal).toFixed(2)} 元，无法从发票拆分单次费用`;
+  } else {
+    amountCell.textContent = "待补充";
+    amountCell.classList.add("pending");
   }
-
-  dateInput.addEventListener("input", () => syncTripsFromRows());
-  dateInput.addEventListener("blur", () => {
-    const normalized = normalizeDateInput(dateInput.value);
-    if (normalized) dateInput.value = normalized;
-    syncTripsFromRows();
-  });
-  amountInput.addEventListener("input", () => syncTripsFromRows({ updateTotal: true }));
-  row.querySelector(".delete-button").addEventListener("click", () => {
-    row.remove();
-    refreshRowIndexes();
-    syncTripsFromRows({ updateTotal: true });
-  });
-
+  sourceName.textContent = sourceLabel(trip.source);
+  sourceName.title = trip.source || "未命名";
   elements.tripRows.append(fragment);
   refreshRowIndexes();
 }
@@ -201,72 +201,136 @@ function refreshRowIndexes() {
 }
 
 function renderResults(result) {
+  const wasHidden = elements.resultSection.hidden;
   trips = result.trips.map((trip) => ({ ...trip }));
-  warnings = result.warnings;
+  const rowTotal = trips.length && trips.every((trip) => hasAmount(trip.amount))
+    ? Number(trips.reduce((sum, trip) => sum + Number(trip.amount), 0).toFixed(2))
+    : null;
+  declaredTotal = result.declaredTotal ?? rowTotal ?? null;
   elements.tripRows.replaceChildren();
-  trips.forEach(addTripRow);
-  if (!trips.length) addTripRow();
-  syncTripsFromRows();
+  if (trips.length) trips.forEach(addTripRow);
+  else elements.tripRows.innerHTML = '<p class="empty-trips">没有识别到行程。</p>';
+  elements.rawText.textContent = result.rawText || "未提取到文本。";
 
-  const rowTotal = calculateRowsTotal();
-  const selectedTotal = result.declaredTotal ?? rowTotal ?? 0;
-  elements.totalInput.value = Number(selectedTotal).toFixed(2);
-  elements.rawText.textContent = result.rawText || "未提取到文本。若这是扫描件 PDF，请手动填写行程明细。";
-
-  if (warnings.length) {
-    elements.notice.textContent = warnings.join(" ");
+  const messages = [...readErrors, ...result.warnings];
+  if (messages.length) {
+    elements.notice.textContent = messages.join(" ");
     elements.notice.hidden = false;
   } else {
     elements.notice.hidden = true;
+    elements.notice.textContent = "";
   }
 
   updateSummary();
   elements.resultSection.hidden = false;
-  elements.resetButton.hidden = false;
-  elements.resultSection.scrollIntoView({ behavior: "smooth", block: "start" });
+  updateUploadMode();
+  if (wasHidden) elements.resultSection.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function markSkipped(file) {
+  const key = fileKey(file);
+  const existing = documents.find((document) => document.key === key);
+  if (existing) {
+    existing.status.textContent = "已跳过 · 重复文件";
+    existing.status.classList.add("skipped");
+    existing.status.classList.remove("error");
+    return;
+  }
+  const status = createFileItem(file, "已跳过 · 重复文件");
+  status.classList.add("skipped");
 }
 
 async function processFiles(fileList) {
   const files = [...fileList].filter((file) => file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"));
+  elements.fileInput.value = "";
   if (!files.length) {
-    elements.fileList.innerHTML = '<div class="notice">请选择 PDF 文件。</div>';
+    if (!documents.length && !elements.fileList.querySelector(".file-item")) {
+      elements.fileList.innerHTML = '<div class="notice">请选择 PDF 文件。</div>';
+    }
+    return;
+  }
+  if (reading) {
+    queuedFiles.push(...files);
     return;
   }
 
-  elements.fileList.replaceChildren();
-  elements.resultSection.hidden = true;
-  const statuses = files.map(createFileItem);
-  const documents = [];
-  const errors = [];
-
-  for (let fileIndex = 0; fileIndex < files.length; fileIndex += 1) {
-    const file = files[fileIndex];
-    const status = statuses[fileIndex];
-    status.textContent = "正在读取";
-    try {
-      const pages = await extractPdf(file, (page, totalPages) => {
-        const completed = fileIndex + page / totalPages;
-        setProgress(completed, files.length, `正在读取 ${file.name} · 第 ${page}/${totalPages} 页`);
-      });
-      const result = detectTripsFromPages(pages);
-      documents.push({ name: file.name, result, status });
-      status.textContent = "已解析";
-    } catch (error) {
-      console.error(error);
-      status.textContent = "读取失败";
-      status.classList.add("error");
-      errors.push(`${file.name} 读取失败`);
+  const fresh = [];
+  const skippedNames = [];
+  const seen = new Set(documents.map((document) => document.key));
+  for (const file of files) {
+    const key = fileKey(file);
+    if (seen.has(key) || fresh.some((item) => item.key === key)) {
+      markSkipped(file);
+      skippedNames.push(file.name);
+    } else {
+      fresh.push({ key, file });
     }
   }
 
-  setProgress(files.length, files.length, errors.length ? "已完成，部分文件读取失败" : "识别完成");
-  const result = mergeDocumentResults(documents.map(({ name, result: documentResult }) => ({ name, result: documentResult })));
-  result.statuses.forEach((text, index) => { documents[index].status.textContent = text; });
-  result.warnings.unshift(...errors);
-  renderResults(result);
+  updateUploadMode();
+  if (!fresh.length) {
+    setProgress(1, 1, "没有追加新文件");
+    const skipText = `${skippedNames.join("、")} 已存在，未重复计算。`;
+    elements.notice.hidden = false;
+    elements.notice.textContent = elements.notice.textContent.includes("未重复计算")
+      ? elements.notice.textContent
+      : `${skipText}${elements.notice.textContent ? ` ${elements.notice.textContent}` : ""}`;
+    return;
+  }
+
+  reading = true;
+  elements.appendButton.disabled = true;
+  elements.resetButton.disabled = true;
+  const batchErrors = [];
+  try {
+    for (let index = 0; index < fresh.length; index += 1) {
+      const { key, file } = fresh[index];
+      const status = createFileItem(file);
+      status.textContent = "正在读取";
+      try {
+        const pages = await extractPdf(file, (page, totalPages) => {
+          const completed = index + page / totalPages;
+          setProgress(completed, fresh.length, `正在读取 ${file.name} · 第 ${page}/${totalPages} 页`);
+        });
+        const result = detectTripsFromPages(pages);
+        documents.push({ key, name: file.name, result, status });
+        status.textContent = "已解析";
+      } catch (error) {
+        console.error(error);
+        status.textContent = "读取失败";
+        status.classList.add("error");
+        const message = `${file.name} 读取失败`;
+        batchErrors.push(message);
+        if (!readErrors.includes(message)) readErrors.push(message);
+      }
+    }
+
+    setProgress(fresh.length, fresh.length, batchErrors.length ? "已完成，部分文件读取失败" : "识别完成");
+    const result = mergeDocumentResults(documents.map(({ name, result: documentResult }) => ({ name, result: documentResult })));
+    result.statuses.forEach((text, index) => {
+      const status = documents[index].status;
+      status.classList.remove("skipped", "error");
+      status.textContent = text;
+    });
+    if (skippedNames.length) {
+      result.warnings.unshift(`${skippedNames.join("、")} 已存在，未重复计算。`);
+    }
+    renderResults(result);
+  } finally {
+    reading = false;
+    elements.appendButton.disabled = false;
+    elements.resetButton.disabled = false;
+    updateUploadMode();
+    if (queuedFiles.length) {
+      const pending = queuedFiles;
+      queuedFiles = [];
+      await processFiles(pending);
+    }
+  }
 }
 
 elements.fileInput.addEventListener("change", (event) => processFiles(event.target.files));
+elements.appendButton.addEventListener("click", () => elements.fileInput.click());
 
 for (const eventName of ["dragenter", "dragover"]) {
   elements.dropZone.addEventListener(eventName, (event) => {
@@ -284,14 +348,6 @@ for (const eventName of ["dragleave", "drop"]) {
 
 elements.dropZone.addEventListener("drop", (event) => processFiles(event.dataTransfer.files));
 
-elements.addTripButton.addEventListener("click", () => {
-  addTripRow();
-  syncTripsFromRows();
-  elements.tripRows.querySelector(".trip-row:last-child .date-input")?.focus();
-});
-
-elements.totalInput.addEventListener("input", updateSummary);
-
 elements.copyButton.addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText(elements.summaryText.value.trim());
@@ -304,10 +360,19 @@ elements.copyButton.addEventListener("click", async () => {
 });
 
 elements.resetButton.addEventListener("click", () => {
+  if (reading) return;
+  documents = [];
+  trips = [];
+  readErrors = [];
+  declaredTotal = null;
   elements.fileInput.value = "";
   elements.fileList.replaceChildren();
   elements.progress.hidden = true;
+  elements.progressFill.style.width = "0";
   elements.resultSection.hidden = true;
-  elements.resetButton.hidden = true;
+  elements.notice.hidden = true;
+  elements.notice.textContent = "";
+  elements.tripRows.replaceChildren();
+  updateUploadMode();
   elements.dropZone.scrollIntoView({ behavior: "smooth", block: "center" });
 });
